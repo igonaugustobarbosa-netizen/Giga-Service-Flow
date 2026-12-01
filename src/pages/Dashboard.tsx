@@ -73,7 +73,8 @@ export default function Dashboard() {
     billingStatus: 'all', // all, billed, pending
     technicianIds: ['all'],
     groupByTech: false,
-    excludeZeroHourTechs: false
+    excludeZeroHourTechs: false,
+    includeDailyKm: true
   });
 
   const handlePrevMonth = () => setSelectedDate(subMonths(selectedDate, 1));
@@ -358,7 +359,10 @@ export default function Dashboard() {
       : (wo.kmDriven && uniqueDays > 0 ? (wo.kmDriven / uniqueDays) : (wo.estimatedKm || 0));
     
     const actualKmDriven = Number((uniqueDays * sessionKm).toFixed(2));
-    const actualKmValue = Number((actualKmDriven * (wo.kmRate || settings?.kmValue || 0)).toFixed(2));
+    const rateToUse = wo.kmRate && wo.kmRate > 0 ? wo.kmRate : (settings?.kmValue && settings.kmValue > 0 ? settings.kmValue : 1.50);
+    const distanceToUse = wo.kmDriven || actualKmDriven || wo.estimatedKm || (uniqueDays * (wo.dailyKmOverride || 0)) || 0;
+    const directKmVal = wo.kmTotalValue && wo.kmTotalValue > 0 ? wo.kmTotalValue : (distanceToUse * rateToUse);
+    const actualKmValue = Number((directKmVal).toFixed(2));
 
     const laborValue = sessions.reduce((acc, s) => {
       const uniqueTechIds = Array.from(new Set(s.technicianIds || []));
@@ -404,70 +408,29 @@ export default function Dashboard() {
     const hasSessions = wo.workSessions && wo.workSessions.length > 0;
 
     let kmValue = 0;
-    let igonKmValue = 0;
     let kmDistance = 0;
-    let igonKmDistance = 0;
-
     let sessionKmVal = 0;
-    let igonSessionKmVal = 0;
     let sessionKmDist = 0;
-    let igonSessionKmDist = 0;
 
-    if (hasSessions && techHasWorked) {
+    if (isPartOfOs) {
       let baseKmValue = 0;
-      let baseIgonKmValue = 0;
       let baseKmDistance = 0;
-      let baseIgonKmDistance = 0;
       
       if (isTechFilter) {
-        // We calculate KM only if the designated recipient of KM is among the selected technicians
         if (isOwnerOfKm) {
-          const recipientTech = technicians.find(t => t.id === effectiveKmRecipientId);
-          const isIgonRecipient = recipientTech?.name?.toLowerCase().includes('igon');
-          
-          // Check if there are specific split details
           const techDetail = wo.technicianDetails?.find(td => td.technicianId === effectiveKmRecipientId);
-          
-          if (isIgonRecipient) {
-            baseIgonKmValue = techDetail && techDetail.km > 0 ? techDetail.km * techDetail.kmValue : actualKmValue;
-            baseIgonKmDistance = techDetail && techDetail.km > 0 ? techDetail.km : actualKmDriven;
-          } else {
-            baseKmValue = techDetail && techDetail.km > 0 ? techDetail.km * techDetail.kmValue : actualKmValue;
-            baseKmDistance = techDetail && techDetail.km > 0 ? techDetail.km : actualKmDriven;
-          }
+          baseKmValue = techDetail && techDetail.km > 0 ? techDetail.km * techDetail.kmValue : actualKmValue;
+          baseKmDistance = techDetail && techDetail.km > 0 ? techDetail.km : distanceToUse;
         }
       } else {
-        // Sum of all KM if no tech filter (Total report)
         if (wo.technicianDetails && wo.technicianDetails.length > 0 && wo.technicianDetails.some(td => td.km > 0)) {
           wo.technicianDetails.forEach(td => {
-            const tech = technicians.find(t => t.id === td.technicianId);
-            const isIgon = tech?.name?.toLowerCase().includes('igon');
-            const val = td.km * td.kmValue;
-            const dist = td.km;
-            if (isIgon) {
-              baseIgonKmValue += val;
-              baseIgonKmDistance += dist;
-            } else {
-              baseKmValue += val;
-              baseKmDistance += dist;
-            }
+            baseKmValue += td.km * td.kmValue;
+            baseKmDistance += td.km;
           });
         } else {
-          // If no split details, check if the primary owner is Igon
-          const primaryTechId = wo.technicianIds?.[0];
-          const primaryTech = technicians.find(t => t.id === primaryTechId);
-          const isIgonPrimary = primaryTech?.name?.toLowerCase().includes('igon');
-
-          const totalKmVal = actualKmValue || wo.kmTotalValue || 0;
-          const totalDistance = actualKmDriven || wo.kmDriven || 0;
-
-          if (isIgonPrimary) {
-            baseIgonKmValue = totalKmVal;
-            baseIgonKmDistance = totalDistance;
-          } else {
-            baseKmValue = totalKmVal;
-            baseKmDistance = totalDistance;
-          }
+          baseKmValue = wo.kmTotalValue || actualKmValue || (distanceToUse * rateToUse) || 0;
+          baseKmDistance = distanceToUse;
         }
       }
       
@@ -477,67 +440,50 @@ export default function Dashboard() {
       const pendingOsHours = allSessions.filter(s => !s.billed).reduce((acc, s) => acc + (s.duration || 0), 0);
 
       let kmFraction = 1;
-      if (billingFilter === 'billed') {
-        if (totalOsHours > 0) {
-          kmFraction = billedOsHours / totalOsHours;
-        } else {
-          kmFraction = allSessions.length > 0 ? allSessions.filter(s => s.billed).length / allSessions.length : 0;
-        }
-      } else if (billingFilter === 'pending') {
-        if (totalOsHours > 0) {
-          kmFraction = pendingOsHours / totalOsHours;
-        } else {
-          kmFraction = allSessions.length > 0 ? allSessions.filter(s => !s.billed).length / allSessions.length : 1;
+      if (allSessions.length > 0) {
+        if (billingFilter === 'billed') {
+          if (totalOsHours > 0) {
+            kmFraction = billedOsHours / totalOsHours;
+          } else {
+            kmFraction = allSessions.filter(s => s.billed).length / allSessions.length;
+          }
+        } else if (billingFilter === 'pending') {
+          if (totalOsHours > 0) {
+            kmFraction = pendingOsHours / totalOsHours;
+          } else {
+            kmFraction = allSessions.filter(s => !s.billed).length / allSessions.length;
+          }
         }
       }
 
       kmValue = baseKmValue * kmFraction;
-      igonKmValue = baseIgonKmValue * kmFraction;
       kmDistance = baseKmDistance * kmFraction;
-      igonKmDistance = baseIgonKmDistance * kmFraction;
 
-      // Calculate Session (Daily) KM values
-      if (uniqueDays > 0) {
-        sessionKmVal = kmValue / uniqueDays;
-        igonSessionKmVal = igonKmValue / uniqueDays;
-        sessionKmDist = kmDistance / uniqueDays;
-        igonSessionKmDist = igonKmDistance / uniqueDays;
-      } else {
-        sessionKmVal = 0;
-        igonSessionKmVal = 0;
-        sessionKmDist = 0;
-        igonSessionKmDist = 0;
-      }
+      const calcDays = uniqueDays > 0 ? uniqueDays : (allSessions.length > 0 ? allSessions.length : (baseKmValue > 0 ? 1 : 1));
+      sessionKmVal = kmValue / calcDays;
+      sessionKmDist = kmDistance / calcDays;
     }
 
     return { 
       hours, 
       laborValue, 
       kmValue, 
-      igonKmValue, 
       kmDistance, 
-      igonKmDistance, 
-      totalValue: laborValue + kmValue + igonKmValue, 
-      dailyTotalValue: laborValue + sessionKmVal + igonSessionKmVal,
+      totalValue: laborValue + kmValue, 
+      dailyTotalValue: laborValue + sessionKmVal,
       sessionKm,
       sessionKmVal,
-      igonSessionKmVal,
-      sessionKmDist,
-      igonSessionKmDist
+      sessionKmDist
     };
   };
 
   const getWorkOrderSessionKm = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, 'all').sessionKm;
   const getWorkOrderSessionKmVal = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).sessionKmVal;
-  const getWorkOrderIgonSessionKmVal = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).igonSessionKmVal;
-  const getWorkOrderIgonSessionKmDist = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).igonSessionKmDist;
   const getWorkOrderSessionKmDist = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).sessionKmDist;
   const getWorkOrderTotalValue = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).totalValue;
   const getWorkOrderDailyTotalValue = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).dailyTotalValue;
   const getWorkOrderLaborValue = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).laborValue;
   const getWorkOrderKmValue = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).kmValue;
-  const getWorkOrderIgonKmValue = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).igonKmValue;
-  const getWorkOrderIgonKmDistance = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).igonKmDistance;
   const getWorkOrderHours = (wo: WorkOrder) => calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any).hours;
 
   const toggleTechnicianFilter = (techId: string) => {
@@ -953,7 +899,8 @@ export default function Dashboard() {
                 billingStatus: 'all',
                 technicianIds: ['all'],
                 groupByTech: false,
-                excludeZeroHourTechs: false
+                excludeZeroHourTechs: false,
+                includeDailyKm: true
               })}
               className="h-9 text-xs"
             >
@@ -1202,7 +1149,7 @@ export default function Dashboard() {
               <p className="text-sm font-bold text-cyan-700">
                 {filteredWorkOrders.reduce((acc, wo) => {
                   const m = calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any);
-                  return acc + m.kmDistance + m.igonKmDistance;
+                  return acc + m.kmDistance;
                 }, 0).toFixed(1)} km
               </p>
             </Card>
@@ -1211,21 +1158,12 @@ export default function Dashboard() {
               <p className="text-sm font-bold text-cyan-700">
                 R$ {filteredWorkOrders.reduce((acc, wo) => {
                   const m = calculateWorkOrderMetrics(wo, reportFilters.billingStatus as any);
-                  return acc + m.kmValue + m.igonKmValue;
+                  return acc + m.kmValue;
                 }, 0).toFixed(2)}
               </p>
             </Card>
             <Card className="border-none shadow-sm bg-white border border-indigo-100 p-3">
-              <p className="text-[10px] uppercase font-bold text-muted-foreground">KM Igon (Diário)</p>
-              <p className="text-sm font-bold text-rose-600">
-                R$ {filteredWorkOrders.reduce((acc, wo) => acc + getWorkOrderIgonSessionKmVal(wo), 0).toFixed(2)}
-                <span className="text-[10px] ml-1 opacity-70 font-normal">
-                  ({filteredWorkOrders.reduce((acc, wo) => acc + getWorkOrderIgonSessionKmDist(wo), 0).toFixed(1)} km)
-                </span>
-              </p>
-            </Card>
-            <Card className="border-none shadow-sm bg-white border border-indigo-100 p-3">
-              <p className="text-[10px] uppercase font-bold text-muted-foreground">KM Equipe (Diário)</p>
+              <p className="text-[10px] uppercase font-bold text-muted-foreground">KM Diário (Equipe)</p>
               <p className="text-sm font-bold text-amber-600">
                 R$ {filteredWorkOrders.reduce((acc, wo) => acc + getWorkOrderSessionKmVal(wo), 0).toFixed(2)}
                 <span className="text-[10px] ml-1 opacity-70 font-normal">
@@ -1254,8 +1192,7 @@ export default function Dashboard() {
                   <th className="py-3 px-2 text-center">Cobrança</th>
                   <th className="py-3 px-2 text-center whitespace-nowrap">Hrs. Trab.</th>
                   <th className="py-3 px-2 text-center whitespace-nowrap">Hrs. Totais</th>
-                  <th className="py-3 px-2 text-right">KM Igon (Dia)</th>
-                  <th className="py-3 px-2 text-right">KM Equipe (Dia)</th>
+                  <th className="py-3 px-2 text-right">KM Diário (Dia)</th>
                   <th className="py-3 px-2 text-right">Valor (Dia)</th>
                   <th className="py-3 px-2 text-right">Ação</th>
                 </tr>
@@ -1263,7 +1200,7 @@ export default function Dashboard() {
               <tbody className="divide-y">
                 {filteredWorkOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="py-8 text-center text-muted-foreground italic">Nenhuma OS encontrada com esses filtros.</td>
+                    <td colSpan={10} className="py-8 text-center text-muted-foreground italic">Nenhuma OS encontrada com esses filtros.</td>
                   </tr>
                 ) : (
                   filteredWorkOrders.map(wo => {
@@ -1291,14 +1228,6 @@ export default function Dashboard() {
                         </td>
                         <td className="py-3 px-2 text-center text-xs font-medium text-slate-500">
                           {(wo.totalWorkedHours || 0).toFixed(1)}h
-                        </td>
-                        <td className="py-3 px-2 text-right font-medium text-rose-600 text-xs">
-                          {getWorkOrderIgonSessionKmVal(wo) > 0 ? `R$ ${getWorkOrderIgonSessionKmVal(wo).toFixed(2)}` : '-'}
-                          {getWorkOrderIgonSessionKmDist(wo) > 0 && (
-                            <span className="block text-[10px] opacity-50 font-normal">
-                              {getWorkOrderIgonSessionKmDist(wo).toFixed(1)} km
-                            </span>
-                          )}
                         </td>
                         <td className="py-3 px-2 text-right font-medium text-amber-600 text-xs">
                           {getWorkOrderSessionKmVal(wo) > 0 ? `R$ ${getWorkOrderSessionKmVal(wo).toFixed(2)}` : '-'}
@@ -1366,6 +1295,18 @@ export default function Dashboard() {
               />
               <label htmlFor="detailedByDay" className="text-sm font-medium text-slate-700 cursor-pointer select-none">
                 Detalhar os trabalhos e descrições de cada dia/sessão
+              </label>
+            </div>
+            <div className="flex items-center space-x-2 bg-slate-50 p-3 rounded-lg border">
+              <input 
+                type="checkbox" 
+                id="includeDailyKm"
+                checked={reportFilters.includeDailyKm ?? true}
+                onChange={e => setReportFilters(prev => ({ ...prev, includeDailyKm: e.target.checked }))}
+                className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <label htmlFor="includeDailyKm" className="text-sm font-medium text-slate-700 cursor-pointer select-none">
+                Incluir valor KM diário das OS
               </label>
             </div>
           </div>

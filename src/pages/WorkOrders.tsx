@@ -12,10 +12,14 @@ import {
   Edit,
   Trash2,
   ChevronRight,
-  FileText
+  FileText,
+  Filter,
+  Download
 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
+import { Select } from '../components/ui/Select';
+import { Label } from '../components/ui/Label';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { collection, query, where, orderBy, onSnapshot, deleteDoc, doc, getDoc } from 'firebase/firestore';
@@ -26,6 +30,7 @@ import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { toast } from 'sonner';
 import { generateWorkOrderPDF } from '../services/workOrderPDFService';
+import { generateWorkOrderReportPDF } from '../services/workOrderReportService';
 import { cn, parseDateSafely } from '../lib/utils';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { logActivity } from '../services/activityService';
@@ -39,6 +44,14 @@ export default function WorkOrders() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<'active' | 'archived'>('active');
+
+  const [showReportPanel, setShowReportPanel] = useState(false);
+  const [reportFilters, setReportFilters] = useState({
+    status: 'all',
+    billingStatus: 'all',
+    customerIds: ['all'] as string[],
+    technicianIds: ['all'] as string[],
+  });
 
   // Confirm dialog state
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -171,7 +184,18 @@ export default function WorkOrders() {
     const isArchived = wo.status === 'closed';
     const matchesTab = activeTab === 'active' ? !isArchived : isArchived;
 
-    return matchesSearch && matchesTab;
+    const matchesStatus = reportFilters.status === 'all' || wo.status === reportFilters.status;
+    const matchesCustomer = reportFilters.customerIds.includes('all') || reportFilters.customerIds.includes(wo.customerId);
+    const matchesTech = reportFilters.technicianIds.includes('all') || (wo.technicianIds || []).some(tId => reportFilters.technicianIds.includes(tId));
+
+    let matchesBilling = true;
+    if (reportFilters.billingStatus === 'billed') {
+      matchesBilling = wo.workSessions?.some(s => s.billed) || false;
+    } else if (reportFilters.billingStatus === 'pending') {
+      matchesBilling = !wo.workSessions || wo.workSessions.length === 0 || wo.workSessions.some(s => !s.billed);
+    }
+
+    return matchesSearch && matchesTab && matchesStatus && matchesCustomer && matchesTech && matchesBilling;
   });
 
   return (
@@ -179,15 +203,121 @@ export default function WorkOrders() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Gestão de OS</h1>
-          <p className="text-muted-foreground">Controle diário de ordens de serviço das equipes.</p>
+          <p className="text-muted-foreground">Controle diário de ordens de serviço das equipes e exportação de relatórios.</p>
         </div>
-        <Link to="/work-orders/new">
-          <Button className="gap-2">
-            <Plus className="w-5 h-5" />
-            Nova OS
+        <div className="flex items-center gap-2">
+          <Button 
+            variant="outline" 
+            className="gap-2"
+            onClick={() => setShowReportPanel(!showReportPanel)}
+          >
+            <Filter className="w-4 h-4 text-primary" />
+            {showReportPanel ? 'Ocultar Filtros' : 'Filtros de Relatório'}
           </Button>
-        </Link>
+          <Link to="/work-orders/new">
+            <Button className="gap-2">
+              <Plus className="w-5 h-5" />
+              Nova OS
+            </Button>
+          </Link>
+        </div>
       </div>
+
+      {showReportPanel && (
+        <Card className="border-none shadow-sm bg-orange-50/30 backdrop-blur-sm">
+          <CardHeader>
+            <CardTitle className="text-lg flex items-center gap-2">
+              <Filter className="w-5 h-5 text-primary" />
+              Filtros Avançados & Relatório PDF
+            </CardTitle>
+            <CardDescription>Filtre as ordens exibidas e exporte o relatório consolidado (agrupado por cliente/áreas).</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="space-y-2">
+                <Label>Status da OS</Label>
+                <Select 
+                  value={reportFilters.status} 
+                  onChange={e => setReportFilters({...reportFilters, status: e.target.value})}
+                >
+                  <option value="all">Todos os Status</option>
+                  <option value="open">Aberta</option>
+                  <option value="in-progress">Em Andamento</option>
+                  <option value="closed">Encerrada</option>
+                </Select>
+              </div>
+
+              <div className="space-y-2">
+                <Label>Status de Cobrança</Label>
+                <Select 
+                  value={reportFilters.billingStatus} 
+                  onChange={e => setReportFilters({...reportFilters, billingStatus: e.target.value})}
+                >
+                  <option value="all">Todos</option>
+                  <option value="billed">Cobrado</option>
+                  <option value="pending">Pendente</option>
+                </Select>
+              </div>
+
+              <div className="space-y-2">
+                <Label>Cliente</Label>
+                <Select 
+                  value={reportFilters.customerIds[0] || 'all'} 
+                  onChange={e => setReportFilters({...reportFilters, customerIds: [e.target.value]})}
+                >
+                  <option value="all">Todos os Clientes</option>
+                  {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              </div>
+
+              <div className="space-y-2">
+                <Label>Técnico</Label>
+                <Select 
+                  value={reportFilters.technicianIds[0] || 'all'} 
+                  onChange={e => setReportFilters({...reportFilters, technicianIds: [e.target.value]})}
+                >
+                  <option value="all">Todos os Técnicos</option>
+                  {technicians.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </Select>
+              </div>
+            </div>
+
+            <div className="pt-2 flex flex-wrap items-center justify-between gap-4 border-t">
+              <div className="text-sm text-muted-foreground">
+                <span className="font-bold text-foreground">{filteredOrders.length}</span> OS(s) encontrada(s) com os filtros atuais.
+              </div>
+              <div className="flex items-center gap-2">
+                <Button 
+                  variant="outline" 
+                  size="sm"
+                  onClick={() => setReportFilters({ status: 'all', billingStatus: 'all', customerIds: ['all'], technicianIds: ['all'] })}
+                >
+                  Limpar Filtros
+                </Button>
+                <Button 
+                  variant="outline" 
+                  size="sm" 
+                  className="gap-2 text-primary"
+                  onClick={() => generateWorkOrderReportPDF(filteredOrders, customers, technicians, reportFilters, false)}
+                  disabled={filteredOrders.length === 0}
+                >
+                  <Download className="w-4 h-4" />
+                  Exportar Relatório Resumido (PDF)
+                </Button>
+                <Button 
+                  size="sm" 
+                  className="gap-2"
+                  onClick={() => generateWorkOrderReportPDF(filteredOrders, customers, technicians, reportFilters, true)}
+                  disabled={filteredOrders.length === 0}
+                >
+                  <Download className="w-4 h-4" />
+                  Exportar Relatório Detalhado (PDF)
+                </Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4">
         <div className="flex items-center gap-4 bg-card/50 p-1 rounded-xl border shadow-sm backdrop-blur-sm flex-1">

@@ -1449,10 +1449,29 @@ export default function WorkOrderForm() {
                   </div>
 
                   <div className="space-y-3">
-                    <h3 className="text-sm font-semibold flex items-center gap-2">
-                      <Clock className="w-4 h-4" />
-                      Histórico de Sessões de Trabalho
-                    </h3>
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-semibold flex items-center gap-2">
+                        <Clock className="w-4 h-4" />
+                        Histórico de Sessões de Trabalho
+                      </h3>
+                      {sessions.length > 0 && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            if (sessions.length > 0) {
+                              removeSession(sessions.length - 1);
+                              toast.success('Última sessão de trabalho desfeita com sucesso!');
+                            }
+                          }}
+                          className="h-7 text-xs text-red-600 border-red-200 hover:bg-red-50 gap-1.5"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Desfazer Última Sessão
+                        </Button>
+                      )}
+                    </div>
                   <div className="grid grid-cols-1 gap-2">
                     {sessions.map((session, index) => {
                       let dayStr = 'invalid';

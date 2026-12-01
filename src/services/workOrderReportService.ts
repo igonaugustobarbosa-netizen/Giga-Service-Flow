@@ -96,7 +96,6 @@ export const generateWorkOrderReportPDF = (
 
   let totalValue = 0;
   let totalKmValue = 0;
-  let totalIgonKmValue = 0;
   let totalPendingValue = 0;
   let totalKm = 0;
   let totalHours = 0;
@@ -105,7 +104,38 @@ export const generateWorkOrderReportPDF = (
 
   const tableBody: any[][] = [];
 
-  orders.forEach((order) => {
+  const customerOrderCounts: Record<string, number> = {};
+  orders.forEach(order => {
+    const cId = order.customerId || 'unknown';
+    customerOrderCounts[cId] = (customerOrderCounts[cId] || 0) + 1;
+  });
+
+  const sortedOrders = [...orders].sort((a, b) => {
+    const cIdA = a.customerId || 'unknown';
+    const cIdB = b.customerId || 'unknown';
+    const countA = customerOrderCounts[cIdA] || 0;
+    const countB = customerOrderCounts[cIdB] || 0;
+    if (countB !== countA) {
+      return countB - countA; // Descending order count
+    }
+    const nameA = a.customerNameSnapshot || '';
+    const nameB = b.customerNameSnapshot || '';
+    return nameA.localeCompare(nameB);
+  });
+
+  let lastCustomerId: string | null = null;
+
+  sortedOrders.forEach((order) => {
+    const cId = order.customerId || 'unknown';
+    if (cId !== lastCustomerId) {
+      lastCustomerId = cId;
+      const customerName = order.customerNameSnapshot || customers.find(c => c.id === cId)?.name || 'Cliente';
+      const osCount = customerOrderCounts[cId] || 1;
+      tableBody.push([
+        { content: `Cliente / Área: ${customerName} (${osCount} ${osCount === 1 ? 'OS' : 'OSes'})`, colSpan: 8, styles: { fillColor: [238, 242, 255], textColor: [79, 70, 229], fontStyle: 'bold', fontSize: 8 } }
+      ]);
+    }
+
     const customerName = order.customerNameSnapshot || customers.find(c => c.id === order.customerId)?.name || 'N/A';
     const dateStr = format(new Date(order.scheduledDate), 'dd/MM/yy');
     const statusLabel = 
@@ -146,7 +176,7 @@ export const generateWorkOrderReportPDF = (
     const noSessionsBilledReport = !order.workSessions || order.workSessions.length === 0 || !order.workSessions.some(s => s.billed);
 
     const targetSessionsForCalc = filters.billingStatus === 'billed' ? billedSessions :
-                                  filters.billingStatus === 'pending' ? pendingSessions :
+                                  filters.billingStatus === 'pending' ? (pendingSessions.length > 0 ? pendingSessions : (order.workSessions || [])) :
                                   (order.workSessions || []);
 
     // KM Calculation
@@ -156,62 +186,54 @@ export const generateWorkOrderReportPDF = (
       } catch (e) {
         return 'invalid-date';
       }
-    })).size;
+    }).filter(d => d !== 'invalid-date')).size;
     
-    const baseDailyKm = order.dailyKmOverride || (order.kmDriven && uniqueDays > 0 ? (order.kmDriven / uniqueDays) : (order.estimatedKm || 0));
-    const sessionKmValue = uniqueDays > 0 ? (baseDailyKm * (order.kmRate || 0)) : 0;
+    const rateToUse = order.kmRate && order.kmRate > 0 ? order.kmRate : 1.50;
+    const effectiveDays = uniqueDays > 0 ? uniqueDays : (targetSessionsForCalc.length > 0 ? targetSessionsForCalc.length : 1);
+    const fallbackDriven = order.kmDriven || order.estimatedKm || 0;
+    const baseDailyKm = order.dailyKmOverride && order.dailyKmOverride > 0 ? 
+      order.dailyKmOverride : 
+      (fallbackDriven > 0 && effectiveDays > 0 ? (fallbackDriven / effectiveDays) : (order.estimatedKm || 50));
+    
+    const distanceToUse = fallbackDriven > 0 ? fallbackDriven : (effectiveDays * baseDailyKm);
+    let directKmVal = order.kmTotalValue && order.kmTotalValue > 0 ? order.kmTotalValue : (distanceToUse * rateToUse);
+
+    if (filters.billingStatus === 'pending' && totalSessions > 0 && pendingSessions.length > 0 && pendingSessions.length < totalSessions) {
+      const pendingRatio = pendingSessions.length / totalSessions;
+      directKmVal = directKmVal * pendingRatio;
+    }
     
     // totalValue for the OS
-    const estimatedTotalKmValue = (uniqueDays * sessionKmValue);
-    const totalKmVal = order.kmTotalValue || estimatedTotalKmValue;
+    const totalKmVal = directKmVal;
+    const calcDays = uniqueDays > 0 ? uniqueDays : (targetSessionsForCalc.length > 0 ? targetSessionsForCalc.length : (totalKmVal > 0 ? 1 : 1));
+    const sessionKmValue = totalKmVal / calcDays;
 
     let baseKmValueReport = 0;
-    let baseIgonKmValueReport = 0;
-    
-    // session (daily) values for report
     let sessionKmValueReport = 0;
-    let sessionIgonKmValueReport = 0;
     
     const kmRecipientDetail = order.technicianDetails?.find(td => td.receivesKm);
     const effectiveKmRecipientId = kmRecipientDetail ? kmRecipientDetail.technicianId : order.technicianIds?.[0];
-    const kmRecipientTech = technicians.find(t => t.id === effectiveKmRecipientId);
-    const isIgonRecipient = kmRecipientTech?.name?.toLowerCase().includes('igon');
-
     const isRecipientFiltered = isAllTechs || (effectiveKmRecipientId && filters.technicianIds.includes(effectiveKmRecipientId));
 
     if (!isAllTechs) {
       if (isRecipientFiltered) {
-        if (isIgonRecipient) { 
-          baseIgonKmValueReport = totalKmVal; 
-          sessionIgonKmValueReport = sessionKmValue;
-        } else { 
-          baseKmValueReport = totalKmVal; 
-          sessionKmValueReport = sessionKmValue;
-        }
-      }
-    } else {
-      if (isIgonRecipient) { 
-        baseIgonKmValueReport = totalKmVal; 
-        sessionIgonKmValueReport = sessionKmValue;
-      } else { 
         baseKmValueReport = totalKmVal; 
         sessionKmValueReport = sessionKmValue;
       }
+    } else {
+      baseKmValueReport = totalKmVal; 
+      sessionKmValueReport = sessionKmValue;
     }
 
     let kmValueToInclude = 0;
-    let igonKmValueToInclude = 0;
     let sessionKmToInclude = 0;
-    let sessionIgonKmToInclude = 0;
 
     if (isPartOfOsReport) {
       if (filters.billingStatus === 'all' || 
          (filters.billingStatus === 'billed' && anySessionsBilledReport) ||
-         (filters.billingStatus === 'pending' && noSessionsBilledReport)) {
+         (filters.billingStatus === 'pending' && (pendingSessions.length > 0 || !anySessionsBilledReport))) {
         kmValueToInclude = baseKmValueReport;
-        igonKmValueToInclude = baseIgonKmValueReport;
         sessionKmToInclude = sessionKmValueReport;
-        sessionIgonKmToInclude = sessionIgonKmValueReport;
       }
     }
 
@@ -230,8 +252,8 @@ export const generateWorkOrderReportPDF = (
       return acc + sessionLabor;
     }, 0);
 
-    orderTotalValue = labor + kmValueToInclude + igonKmValueToInclude;
-    orderDailyValue = labor + sessionKmToInclude + sessionIgonKmToInclude;
+    orderTotalValue = labor + kmValueToInclude;
+    orderDailyValue = labor + sessionKmToInclude;
     
     // Update workedHours for the row to reflect only selected technicians
     workedHours = sessionsToSum.reduce((acc, s) => {
@@ -239,7 +261,7 @@ export const generateWorkOrderReportPDF = (
       return acc + (s.duration || 0) * (isAllTechs ? (s.technicianIds || []).length : techCount);
     }, 0);
 
-    // Update tech summary (we'll keep using totals for the summary section of the PDF)
+    // Update tech summary
     const orderTechIds = new Set([
       ...(order.technicianIds || []),
       ...(order.workSessions || []).flatMap(s => s.technicianIds || [])
@@ -255,7 +277,6 @@ export const generateWorkOrderReportPDF = (
         const techSessions = (order.workSessions || []).filter(s => s.technicianIds?.includes(tId));
         const h = calcSessionHours(techSessions);
         
-        // Skip if technician has no hours recorded for this OS
         if (h === 0) return;
 
         techSummary[tId].hours += h;
@@ -266,19 +287,16 @@ export const generateWorkOrderReportPDF = (
         
         const isPrimary = order.technicianIds && order.technicianIds[0] === tId;
         const isRecipient = td?.receivesKm || (isAllTechs && !order.technicianDetails?.some(d => d.receivesKm) && isPrimary);
-        const isIgon = t.name?.toLowerCase().includes('igon');
         
         if (!isAllTechs ? (tId === effectiveKmRecipientId) : isRecipient) {
-          if (isIgon) techSummary[tId].kmValue += igonKmValueToInclude;
-          else techSummary[tId].kmValue += kmValueToInclude;
+          techSummary[tId].kmValue += kmValueToInclude;
         }
       }
     });
 
-    const laborOnlyValue = orderTotalValue - kmValueToInclude - igonKmValueToInclude;
+    const laborOnlyValue = orderTotalValue - kmValueToInclude;
     totalValue += laborOnlyValue;
     totalKmValue += kmValueToInclude;
-    totalIgonKmValue += igonKmValueToInclude;
     if (isPending) totalPendingValue += laborOnlyValue;
     totalKm += order.kmDriven || 0;
     totalHours += workedHours;
@@ -290,7 +308,7 @@ export const generateWorkOrderReportPDF = (
       statusLabel,
       billingLabel,
       `${workedHours.toFixed(1)}h`,
-      sessionIgonKmToInclude > 0 ? `R$ ${sessionIgonKmToInclude.toFixed(2)}` : '-',
+      sessionKmToInclude > 0 ? `R$ ${sessionKmToInclude.toFixed(2)}` : '-',
       orderDailyValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })
     ];
 
@@ -306,7 +324,7 @@ export const generateWorkOrderReportPDF = (
         try { return format(new Date(s.startTime), 'yyyy-MM-dd'); } catch (e) { return 'invalid'; }
       }));
       const uniqueDaysCount = uniqueDaysMap.size || 1;
-      const totalOrderKmReais = kmValueToInclude + igonKmValueToInclude;
+      const totalOrderKmReais = kmValueToInclude;
       const kmPerDay = totalOrderKmReais / uniqueDaysCount;
 
       const sessionsPerDay: Record<string, number> = {};
@@ -320,7 +338,8 @@ export const generateWorkOrderReportPDF = (
       sessions.forEach(session => {
         const sessionDate = session.startTime ? format(new Date(session.startTime), 'dd/MM/yyyy HH:mm') : '-';
         const sessionHours = session.duration ? `${session.duration.toFixed(1)}h` : '';
-        const sessionDesc = `   ↳ ${session.description || 'Sem descrição'} (${sessionHours}${session.billed ? ' - Cobrado' : ''})`;
+        const sessionDesc = `   ↳ ${session.description || '-'}`;
+        const sessionBilling = session.billed ? 'COBRADO' : 'PENDENTE';
         
         const h = session.duration || 0;
         const sessionLabor = (session.technicianIds || []).reduce((sAcc: number, tId: string) => {
@@ -341,7 +360,7 @@ export const generateWorkOrderReportPDF = (
           sessionDate,
           sessionDesc,
           '',
-          '',
+          sessionBilling,
           sessionHours,
           sessionKmReais > 0 ? `R$ ${sessionKmReais.toFixed(2)}` : '-',
           sessionTotal > 0 ? sessionTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '-'
@@ -352,7 +371,7 @@ export const generateWorkOrderReportPDF = (
 
   autoTable(doc, {
     startY: y,
-    head: [['Nº OS', 'Data', 'Cliente', 'Status', 'Cobrança', 'Hrs.', 'KM Igon (Dia)', 'Valor Dia (R$)']],
+    head: [['Nº OS', 'Data', 'Cliente', 'Status', 'Cobrança', 'Hrs.', 'KM Diário (Dia)', 'Valor Dia (R$)']],
     body: tableBody,
     theme: 'grid',
     headStyles: { fillColor: [79, 70, 229], fontSize: 8 },
@@ -370,6 +389,9 @@ export const generateWorkOrderReportPDF = (
     didParseCell: (data) => {
       if (data.section === 'body') {
         const rowData = data.row.raw as any[];
+        if (rowData && rowData.length === 1 && typeof rowData[0] === 'object' && rowData[0].content) {
+          return;
+        }
         if (rowData && rowData[0] === '' && typeof rowData[2] === 'string' && rowData[2].includes('↳')) {
           data.cell.styles.fontStyle = 'italic';
           data.cell.styles.fontSize = 6.5;
@@ -430,15 +452,15 @@ export const generateWorkOrderReportPDF = (
   doc.text(`R$ ${totalPendingValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, col2 + 25, y + 20);
 
   doc.setFont('helvetica', 'bold');
-  doc.text('KM IGON (DIÁRIO):', col3, y + 20);
+  doc.text('TOTAL KM (R$):', col3, y + 20);
   doc.setFont('helvetica', 'normal');
-  doc.text(`R$ ${totalIgonKmValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, col3 + 35, y + 20);
+  doc.text(`R$ ${totalKmValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, col3 + 35, y + 20);
   
   doc.setFontSize(14);
   doc.setTextColor(79, 70, 229);
   doc.setFont('helvetica', 'bold');
   doc.text('TOTAL GERAL:', col1, y + 32);
-  doc.text(`R$ ${(totalValue + totalKmValue + totalIgonKmValue).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, pageWidth - margin - 5, y + 32, { align: 'right' });
+  doc.text(`R$ ${(totalValue + totalKmValue).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, pageWidth - margin - 5, y + 32, { align: 'right' });
 
   // Add Page Numbers
   const totalPages = (doc as any).internal.getNumberOfPages();

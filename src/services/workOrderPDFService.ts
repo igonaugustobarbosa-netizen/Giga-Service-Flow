@@ -130,9 +130,10 @@ export const generateWorkOrderPDF = (
     }
   })).size;
   
-  const baseDailyKm = wo.dailyKmOverride || (wo.kmDriven && wo.workSessions?.length ? (wo.kmDriven / wo.workSessions.length) : (wo.estimatedKm || 0));
-  const actualKmDriven = Number((uniqueDaysCount * baseDailyKm).toFixed(2));
-  const actualKmValue = Number((actualKmDriven * (wo.kmRate || 0)).toFixed(2));
+  const baseDailyKm = wo.dailyKmOverride || (wo.kmDriven && uniqueDaysCount > 0 ? (wo.kmDriven / uniqueDaysCount) : (wo.estimatedKm || 0));
+  const actualKmDriven = Number(((uniqueDaysCount > 0 ? uniqueDaysCount : (wo.workSessions?.length || 1)) * baseDailyKm).toFixed(2));
+  const rateToUse = wo.kmRate && wo.kmRate > 0 ? wo.kmRate : (settings?.kmValue && settings.kmValue > 0 ? settings.kmValue : 1.50);
+  const totalKmVal = wo.kmTotalValue && wo.kmTotalValue > 0 ? wo.kmTotalValue : (actualKmDriven * rateToUse);
 
   // Details Table
   autoTable(doc, {
@@ -142,7 +143,7 @@ export const generateWorkOrderPDF = (
       wo.scheduledDate ? format(new Date(wo.scheduledDate), "dd/MM/yyyy HH:mm", { locale: ptBR }) : 'Não informada',
       wo.status === 'open' ? 'Aberta' : wo.status === 'in-progress' ? 'Em Andamento' : 'Encerrada',
       `${actualKmDriven || wo.kmDriven || 0} km`,
-      `R$ ${(actualKmValue || wo.kmTotalValue || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+      `R$ ${totalKmVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
       `${wo.totalWorkedHours || 0}h`
     ]],
     theme: 'grid',
@@ -271,8 +272,33 @@ export const generateWorkOrderPDF = (
     currentY = (doc as any).lastAutoTable.finalY + 15;
   }
 
-  // Technician Detailed Work (from Budget)
-  if (options.includeDetails && wo.technicianDetails && wo.technicianDetails.length > 0) {
+  // Technician Detailed Work (from Budget or Fallback)
+  if (options.includeDetails) {
+    const effectiveTechDetails = (wo.technicianDetails && wo.technicianDetails.length > 0)
+      ? wo.technicianDetails
+      : (wo.technicianIds && wo.technicianIds.length > 0)
+        ? wo.technicianIds.map(tId => {
+            const tech = technicians.find(t => t.id === tId);
+            return {
+              technicianId: tId,
+              name: tech?.name || 'Técnico',
+              hours: wo.totalWorkedHours || 0,
+              laborRate: tech?.defaultLaborHourValue || 0,
+              km: actualKmDriven,
+              kmValue: rateToUse,
+              receivesKm: tId === wo.technicianIds[0]
+            };
+          })
+        : [{
+            technicianId: 'general',
+            name: 'Equipe Técnica',
+            hours: wo.totalWorkedHours || 0,
+            laborRate: 0,
+            km: actualKmDriven,
+            kmValue: rateToUse,
+            receivesKm: true
+          }];
+
     if (currentY + 20 > pageHeight - margin) {
       doc.addPage();
       currentY = margin;
@@ -285,7 +311,7 @@ export const generateWorkOrderPDF = (
     autoTable(doc, {
       startY: currentY + 6,
       head: [['Técnico', 'Horas', 'Vlr Hora', 'Total']],
-      body: wo.technicianDetails.map(t => [
+      body: effectiveTechDetails.map(t => [
         t.name,
         `${t.hours}h`,
         `R$ ${t.laborRate.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
@@ -295,7 +321,7 @@ export const generateWorkOrderPDF = (
         'TOTAL MÃO DE OBRA',
         '',
         '',
-        `R$ ${wo.technicianDetails.reduce((sum, t) => sum + (t.hours * t.laborRate), 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+        `R$ ${effectiveTechDetails.reduce((sum, t) => sum + (t.hours * t.laborRate), 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
       ]],
       theme: 'striped',
       headStyles: { fillColor: [100, 100, 100] },
@@ -318,15 +344,15 @@ export const generateWorkOrderPDF = (
     autoTable(doc, {
       startY: currentY + 6,
       head: [['Técnico', 'KM', 'Vlr KM', 'Total']],
-      body: wo.technicianDetails.map(t => {
-      const isRecipient = t.receivesKm || (wo.technicianIds?.[0] === t.technicianId && !wo.technicianDetails?.some(d => d.receivesKm));
+      body: effectiveTechDetails.map(t => {
+      const isRecipient = t.receivesKm || (wo.technicianIds?.[0] === t.technicianId && !effectiveTechDetails.some(d => d.receivesKm));
       const kmToShow = isRecipient ? (actualKmDriven || t.km) : 0;
-      const kmValToShow = isRecipient ? (actualKmValue || (t.km * t.kmValue)) : 0;
+      const kmValToShow = isRecipient ? (totalKmVal || (t.km * (t.kmValue || rateToUse))) : 0;
       
       return [
         t.name,
         `${kmToShow} km`,
-        `R$ ${(isRecipient ? (wo.kmRate || t.kmValue) : t.kmValue).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+        `R$ ${(isRecipient ? rateToUse : (t.kmValue || rateToUse)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
         `R$ ${kmValToShow.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
       ];
     }),
@@ -334,7 +360,7 @@ export const generateWorkOrderPDF = (
       'TOTAL DESLOCAMENTO',
       '',
       '',
-      `R$ ${(actualKmValue || wo.technicianDetails.reduce((sum, t) => sum + ((t.km || 0) * (t.kmValue || 0)), 0)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+      `R$ ${(totalKmVal || effectiveTechDetails.reduce((sum, t) => sum + ((t.km || 0) * (t.kmValue || rateToUse)), 0)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
     ]],
       theme: 'striped',
       headStyles: { fillColor: [100, 100, 100] },
@@ -355,7 +381,7 @@ export const generateWorkOrderPDF = (
     return sum + (worked * hourlyRate);
   }, 0);
 
-  const finalTotalValue = totalLaborValue + (actualKmValue || wo.kmTotalValue || 0);
+  const finalTotalValue = totalLaborValue + totalKmVal;
 
   if (currentY + 45 > pageHeight - margin) {
     doc.addPage();
@@ -378,7 +404,7 @@ export const generateWorkOrderPDF = (
   doc.text(`R$ ${totalLaborValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, pageWidth - margin - 5, currentY + 18, { align: 'right' });
 
   doc.text('Deslocamento Total:', margin + 5, currentY + 24);
-  doc.text(`R$ ${(actualKmValue || wo.kmTotalValue || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, pageWidth - margin - 5, currentY + 24, { align: 'right' });
+  doc.text(`R$ ${totalKmVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, pageWidth - margin - 5, currentY + 24, { align: 'right' });
 
   doc.setDrawColor(209, 213, 219);
   doc.line(margin + 5, currentY + 27, pageWidth - margin - 5, currentY + 27);
