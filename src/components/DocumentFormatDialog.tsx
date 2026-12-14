@@ -46,7 +46,7 @@ export function DocumentFormatDialog({
                 htmlFor="includeValues" 
                 className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 cursor-pointer"
               >
-                Incluir valor do orçamento no relatório
+                Deseja anexar informações de valores e KM cobrado da Ordem de Serviço?
               </label>
             </div>
           ) : (

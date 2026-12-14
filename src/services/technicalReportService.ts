@@ -127,9 +127,11 @@ export const generateTechnicalReport = (
 
   if (reportData?.includeValues) {
     y += 4;
+    const budgetValue = order.totalValue || 0;
+
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(16, 185, 129); // emerald-600
-    doc.text(`Valor do Orçamento: R$ ${(order.totalValue || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, margin + colWidth + 10, y);
+    doc.text(`Valor da OS: R$ ${budgetValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, margin + colWidth + 10, y);
     doc.setTextColor(0, 0, 0);
   }
 
@@ -330,6 +332,96 @@ export const generateTechnicalReport = (
   
   handlePhotosOnOnePage(partPhotos, 'REGISTRO FOTOGRÁFICO: MATERIAIS / PEÇAS');
 
+
+  if (reportData?.includeValues) {
+    try {
+      // Create a temporary jsPDF instance for the Work Order PDF and extract its pages or draw them
+      // Or we can invoke workOrder PDF generation logic / append new page with OS details
+      doc.addPage();
+      
+      // We render a compact or full summary of the OS on the new page
+      doc.setFillColor(49, 46, 129);
+      doc.rect(0, 0, pageWidth, 25, 'F');
+      doc.setFontSize(16);
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.text('ORDEM DE SERVIÇO VINCULADA', margin, 16);
+
+      let osY = 35;
+      doc.setFontSize(10);
+      doc.setTextColor(31, 41, 55);
+      doc.text(`Nº da OS: ${order.orderNumber || order.id.substring(0, 8).toUpperCase()}`, margin, osY);
+      osY += 6;
+      doc.text(`Cliente: ${customer?.name || order.customerNameSnapshot || 'N/A'}`, margin, osY);
+      osY += 6;
+      doc.text(`Data de Execução: ${dateStr}`, margin, osY);
+      osY += 6;
+      doc.text(`Tempo Trabalhado Total: ${order.hoursWorked || 0} horas`, margin, osY);
+      osY += 6;
+      doc.text(`KM Rodado: ${order.kmDriven || 0} km`, margin, osY);
+      osY += 10;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.text('DESCRIÇÃO DA OS:', margin, osY);
+      osY += 6;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      const splitOsDesc = doc.splitTextToSize(order.description || 'Nenhuma descrição informada.', contentWidth);
+      doc.text(splitOsDesc, margin, osY);
+      osY += (splitOsDesc.length * 5) + 10;
+
+      // Work Sessions if any
+      const sessions = (order as any).workSessions || [];
+      if (sessions.length > 0) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.text('HISTÓRICO DE SESSÕES DE TRABALHO DA OS:', margin, osY);
+        osY += 8;
+
+        doc.setFontSize(8);
+        doc.setFont('helvetica', 'bold');
+        doc.text('Início', margin, osY);
+        doc.text('Fim', margin + 35, osY);
+        doc.text('Duração', margin + 70, osY);
+        doc.text('Status', margin + 100, osY);
+        doc.text('Procedimento', margin + 130, osY);
+        osY += 4;
+        doc.setDrawColor(200, 200, 200);
+        doc.line(margin, osY, pageWidth - margin, osY);
+        osY += 5;
+
+        doc.setFont('helvetica', 'normal');
+        sessions.forEach((s: any) => {
+          if (osY > 270) {
+            doc.addPage();
+            osY = 20;
+          }
+          const sStart = s.startTime ? format(new Date(s.startTime), 'dd/MM/yy HH:mm') : '-';
+          const sEnd = s.endTime ? format(new Date(s.endTime), 'dd/MM/yy HH:mm') : '-';
+          doc.text(sStart, margin, osY);
+          doc.text(sEnd, margin + 35, osY);
+          doc.text(`${s.duration || 0}h`, margin + 70, osY);
+          doc.text(s.billed ? 'COBRADO' : 'PENDENTE', margin + 100, osY);
+          const sDesc = doc.splitTextToSize(s.description || '-', 50);
+          doc.text(sDesc, margin + 130, osY);
+          osY += Math.max(6, sDesc.length * 4);
+        });
+        osY += 10;
+      }
+
+      // Financial Total
+      doc.setFillColor(243, 244, 246);
+      doc.rect(margin, osY, contentWidth, 15, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(49, 46, 129);
+      doc.text('VALOR TOTAL DA ORDEM DE SERVIÇO:', margin + 5, osY + 10);
+      doc.text(`R$ ${(order.totalValue || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, pageWidth - margin - 5, osY + 10, { align: 'right' });
+    } catch (e) {
+      console.error('Error appending OS page:', e);
+    }
+  }
 
   // Page numbering
   const pageCount = (doc.internal as any).pages?.length - 1 || 1;

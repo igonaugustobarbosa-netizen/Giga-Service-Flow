@@ -304,10 +304,24 @@ export const generateTechnicalReportWord = async (
         ...(reportData.includeValues ? [
           new Paragraph({
             children: [
-              new TextRun({ text: "Valor do Orçamento: ", bold: true }),
-              new TextRun({ text: `R$ ${(order.totalValue || 0).toFixed(2)}`, bold: true, color: "10b981" })
+              new TextRun({ text: "Valor Orçado: ", bold: true }),
+              new TextRun({ text: `R$ ${(order.totalValue || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, bold: true, color: "10b981" })
             ],
-            spacing: { before: 100, after: 100 }
+            spacing: { before: 100, after: 50 }
+          }),
+          new Paragraph({
+            children: [
+              new TextRun({ text: "Valor Gerado para Cobrança: ", bold: true }),
+              new TextRun({ text: `R$ ${(order.totalValue || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, bold: true, color: "10b981" })
+            ],
+            spacing: { before: 50, after: 50 }
+          }),
+          new Paragraph({
+            children: [
+              new TextRun({ text: "KM Cobrado: ", bold: true }),
+              new TextRun({ text: `${order.kmDriven || 0} km (R$ ${((order.kmDriven || 0) * (order.kmValue || 1.50)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })})`, bold: true, color: "10b981" })
+            ],
+            spacing: { before: 50, after: 100 }
           })
         ] : []),
 
